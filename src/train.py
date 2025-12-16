@@ -18,23 +18,42 @@ import tensorflow as tf
 from numpy import zeros, ones
 from matplotlib.axis import datetime
 from skimage.metrics import peak_signal_noise_ratio, structural_similarity
+import lpips
 
-tf.debugging.set_log_device_placement(True) 
-tf.disable_v2_behavior()
 
 
 """## Facial image restoration task
 ### Dataset Loading
 """
 
-data_dir = '/mnt/c/Users/chris/2023-mcm-master/src/data/practicum_dataset_split/train'
-masked_dir = '/mnt/c//Users/chris/2023-mcm-master/src/data/masked_images_split/train'
+import argparse
 
-data_dir_test = '/mnt/c/Users/chris/2023-mcm-master/src/data/practicum_dataset_split/test'
-masked_dir_test = '/mnt/c/Users/chris/2023-mcm-master/src/data/masked_images_split/test'
+parser = argparse.ArgumentParser(description='Train a GAN to restore facial images.')
+parser.add_argument('--data_dir', type=str, default='src/data/practicum_dataset_split/train', help='Directory for the training data.')
+parser.add_argument('--masked_dir', type=str, default='src/data/masked_images_split/train', help='Directory for the masked training data.')
+parser.add_argument('--data_dir_test', type=str, default='src/data/practicum_dataset_split/test', help='Directory for the test data.')
+parser.add_argument('--masked_dir_test', type=str, default='src/data/masked_images_split/test', help='Directory for the masked test data.')
+parser.add_argument('--data_dir_val', type=str, default='src/data/practicum_dataset_split/val', help='Directory for the validation data.')
+parser.add_argument('--masked_dir_val', type=str, default='src/data/masked_images_split/val', help='Directory for the masked validation data.')
+parser.add_argument('--epochs', type=int, default=250, help='Number of training epochs.')
+parser.add_argument('--batch_size', type=int, default=32, help='Batch size for training.')
+parser.add_argument('--batch_size_test', type=int, default=32, help='Batch size for testing.')
+parser.add_argument('--image_dir', type=str, default='src/data/images_v2', help='Directory to save generated images.')
+parser.add_argument('--graph_dir', type=str, default='src/data/graphs_v2', help='Directory to save training graphs.')
+parser.add_argument('--model_dir', type=str, default='src/data/models_v2', help='Directory to save trained models.')
+parser.add_argument('--log_dir', type=str, default='src/data/logs_v2', help='Directory to save training logs.')
+parser.add_argument('--mae_weight', type=float, default=1000, help='Weight for the MAE loss.')
+parser.add_argument('--perceptual_weight', type=float, default=100, help='Weight for the perceptual loss.')
+parser.add_argument('--adversarial_weight', type=float, default=1, help='Weight for the adversarial loss.')
 
-data_dir_val = '/mnt/c/Users/chris/2023-mcm-master/src/data/practicum_dataset_split/val'
-masked_dir_val = '/mnt/c/Users/chris/2023-mcm-master/src/data/masked_images_split/val'
+args = parser.parse_args()
+
+data_dir = args.data_dir
+masked_dir = args.masked_dir
+data_dir_test = args.data_dir_test
+masked_dir_test = args.masked_dir_test
+data_dir_val = args.data_dir_val
+masked_dir_val = args.masked_dir_val
 
 print('Train dataset:')
 image_names_train = []
@@ -84,7 +103,7 @@ OUTPUT_CHANNELS = 3
 # Define the downsample function for the generator model
 def downsample(filters, size, apply_batchnorm=True):
     # Weight initialization
-    initializer = initializer = tf.random_normal_initializer(0., 0.02)
+    initializer = tf.keras.initializers.RandomNormal(mean=0.0, stddev=0.02)
 
     # Define the model
     model = tf.keras.Sequential()
@@ -108,7 +127,7 @@ def downsample(filters, size, apply_batchnorm=True):
 # Define the upsample function for the generator model
 def upsample(filters, size, apply_dropout=False):
     # Weight initialization
-    initializer = initializer = tf.random_normal_initializer(0., 0.02)
+    initializer = tf.keras.initializers.RandomNormal(mean=0.0, stddev=0.02)
 
     # Define the model
     model = tf.keras.Sequential()
@@ -266,34 +285,6 @@ def define_PGAN_discriminator(in_shape=(256, 256, 3)):
 
 """### Content Network - Combine the models"""
 
-def define_gan(g_model, dpatch_model, dglobal_model, in_shape=(256, 256, 3)):
-    # make weights in the discriminator not trainable
-    for layer in dpatch_model.layers:
-        if not isinstance(layer, tf.keras.layers.BatchNormalization):
-            layer.trainable = False
-
-    for layer in dglobal_model.layers:
-        if not isinstance(layer, tf.keras.layers.BatchNormalization):
-            layer.trainable = False
-
-    # define the source image
-    in_src = tf.keras.layers.Input(shape=in_shape)
-
-    # connect the source image to the generator input
-    gen_out = g_model(in_src)
-
-    # connect the source input and generator output to the discriminator input
-    dispatch_out = dpatch_model(gen_out)
-    disglobal_out = dglobal_model(gen_out)
-
-    # src image as input, generated image and classification output
-    model = tf.keras.models.Model(inputs=in_src, outputs=[dispatch_out, disglobal_out, gen_out])
-
-    # compile model
-    opt = tf.keras.optimizers.Adam(learning_rate=0.0002, beta_1=0.5)
-    model.compile(loss=['binary_crossentropy', 'binary_crossentropy', 'mse'], optimizer=opt, loss_weights=[1, 1, 1000])
-    model.summary()
-    return model
 
 
 """### Save models' performance"""
@@ -332,20 +323,20 @@ def saveGeneratedSamples(original_images, recon_images, groundtruth_images, epoc
         # Title
         ax.title.set_text('Ground Truth Images')
     filename = 'epoch_' + str(epoch) + '_images.png'
-    plt.savefig(os.path.join('/mnt/c/Users/chris/2023-mcm-master/src/data/images_v2', filename))
+    plt.savefig(os.path.join(args.image_dir, filename))
     print('Image saved')
     plt.close()
 
 
 
 # Save models so as not to lose progress during training
-def saveModels(d_patch, d_global, gan):
-    d_patch.save('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2/d_patch.h5', overwrite=True)
-    d_global.save('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2/d_global.h5', overwrite=True)
-    gan.save('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2/gan.h5', overwrite=True)
+def saveModels(d_patch, d_global, g_model, epoch):
+    d_patch.save(os.path.join(args.model_dir, 'd_patch_epoch' + str(epoch) + '.h5'), overwrite=True)
+    d_global.save(os.path.join(args.model_dir, 'd_global_epoch' + str(epoch) + '.h5'), overwrite=True)
+    g_model.save(os.path.join(args.model_dir, 'g_model_epoch' + str(epoch) + '.h5'), overwrite=True)
 
 def saveGenModel(gen_model, epoch):
-    gen_model.save('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2/g_model_epoch' + str(epoch) + '.h5', overwrite=True)
+    gen_model.save(os.path.join(args.model_dir, 'g_model_epoch' + str(epoch) + '.h5'), overwrite=True)
 
 
 
@@ -362,12 +353,12 @@ def plot_discriminator(dlossreal, dlossfake, dlossreal2, dlossfake2, test=False)
         plt.legend(['PatchGAN Discriminator test real loss', 'PatchGAN Discriminator test fake loss',
                     'Global Discriminator test real loss', 'Global Discriminator test fake loss'],
                    loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/discriminator_test_loss_graph_testing.png'
+        filename = os.path.join(args.graph_dir, 'discriminator_test_loss_graph_testing.png')
     else:
         plt.legend(['PatchGAN Discriminator train real loss', 'PatchGAN Discriminator train fake loss',
                     'Global Discriminator train real loss', 'Global Discriminator train fake loss'],
                    loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/discriminator_loss_graph_testing2.png'
+        filename = os.path.join(args.graph_dir, 'discriminator_loss_graph_testing2.png')
     plt.savefig(filename)
     plt.close()
 
@@ -380,10 +371,10 @@ def plot_GAN(glossbce, glossbce2, test=False):
     plt.ylabel('Loss')
     if test:
         plt.legend(['GAN test PatchGAN BCE loss', 'GAN test Global BCE loss'], loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/GAN_test_loss_graph_testing.png'
+        filename = os.path.join(args.graph_dir, 'GAN_test_loss_graph_testing.png')
     else:
         plt.legend(['GAN train PatchGAN BCE loss', 'GAN train Global BCE loss'], loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/GAN_loss_graph_testing2.png'
+        filename = os.path.join(args.graph_dir, 'GAN_loss_graph_testing2.png')
 
     plt.savefig(filename)
     plt.close()
@@ -395,10 +386,10 @@ def plot_psnr(psnr_values, test=False):
     plt.ylabel('PSNR (dB)')
     if test:
         plt.legend(['PSNR test'], loc='upper right')
-        filename = 'psnr_test_graph.png'
+        filename = os.path.join(args.graph_dir, 'psnr_test_graph.png')
     else:
         plt.legend(['PSNR train'], loc='upper right')
-        filename = 'psnr_train_graph.png'
+        filename = os.path.join(args.graph_dir, 'psnr_train_graph.png')
     plt.savefig(filename)
     plt.close()
 
@@ -409,10 +400,10 @@ def plot_mse_loss(glossmse, test=False):
     plt.ylabel('MSE Loss')
     if test:
         plt.legend(['GAN test MSE loss'], loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/GAN_test_mse_loss_graph_testing.png'
+        filename = os.path.join(args.graph_dir, 'GAN_test_mse_loss_graph_testing.png')
     else:
         plt.legend(['GAN train MSE loss'], loc='upper right')
-        filename = '/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2/GAN_train_loss_graph_testing2.png'
+        filename = os.path.join(args.graph_dir, 'GAN_train_loss_graph_testing2.png')
 
     plt.savefig(filename)
     plt.close()
@@ -424,12 +415,13 @@ def plot_ssim(ssim_values, test=False):
     plt.ylabel('SSIM Index')
     if test:
         plt.legend(['SSIM test'], loc='upper right')
-        filename = 'ssim_test_graph.png'
+        filename = os.path.join(args.graph_dir, 'ssim_test_graph.png')
     else:
         plt.legend(['SSIM train'], loc='upper right')
-        filename = 'ssim_train_graph.png'
+        filename = os.path.join(args.graph_dir, 'ssim_train_graph.png')
     plt.savefig(filename)
     plt.close()
+
 
 # Generates a random list of images from dataset to use in training batches
 # Takes damaged versions of images that will be used to generate fake images
@@ -479,20 +471,16 @@ def calculate_ssim(original_images, restored_images):
         ssim_values.append(ssim)
     return np.mean(ssim_values)
 
+
 """## Model Training"""
 
-def train(dpatch_model, dglobal_model, g_model, gan_model,
+loss_fn_vgg = lpips.LPIPS(net='vgg')
+
+def train(dpatch_model, dglobal_model, g_model,
           dataset_list, dataset_test_list, orig_dir, masked_dir, orig_dir_test, masked_dir_test,
           n_epochs=200, n_batch=32, n_batch_test=32, start_epoch=0):
-
     bat_per_epoch = int(len(dataset_list) / n_batch)
     bat_per_epoch_test = int(len(dataset_test_list) / n_batch_test)
-
-    # Ground Truths
-    y_real1 = ones((n_batch, 16, 16, 1))
-    y_real2 = ones((n_batch, 1))
-    y_fake1 = zeros((n_batch, 16, 16, 1))
-    y_fake2 = zeros((n_batch, 1))
 
     # prepare lists for storing stats each iteration
     dlossreal_epoch = []
@@ -521,7 +509,103 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
     # manually enumerate epochs
     now = datetime.datetime.now().strftime('%d_%m_%y')
     filename = "loss_" + str(now) + ".txt"
-    loss_path = '/mnt/c/Users/chris/2023-mcm-master/src/data/logs_v2/' + filename
+    loss_path = os.path.join(args.log_dir, filename)
+
+    # Optimizers
+    optimizer = tf.keras.optimizers.Adam(2e-4, beta_1=0.5)
+    generator_optimizer = optimizer
+    discriminator_patch_optimizer = optimizer
+    discriminator_global_optimizer = optimizer
+
+    # Loss functions
+    loss_object = tf.keras.losses.BinaryCrossentropy(from_logits=True)
+
+    def discriminator_loss(real_output, fake_output):
+        real_loss = loss_object(tf.ones_like(real_output), real_output)
+        fake_loss = loss_object(tf.zeros_like(fake_output), fake_output)
+        total_loss = real_loss + fake_loss
+        return total_loss, real_loss, fake_loss
+
+    def generator_loss(fake_output):
+        return loss_object(tf.ones_like(fake_output), fake_output)
+
+    vgg = tf.keras.applications.VGG19(include_top=False, weights='imagenet', input_shape=(256, 256, 3))
+    vgg.trainable = False
+
+    def perceptual_loss(real_images, generated_images):
+        real_features = vgg(real_images)
+        generated_features = vgg(generated_images)
+        return tf.reduce_mean(tf.abs(real_features - generated_features))
+
+    @tf.function
+    def train_step(damaged_images, real_images):
+        with tf.GradientTape() as gen_tape, tf.GradientTape() as disc_patch_tape, tf.GradientTape() as disc_global_tape:
+            generated_images = g_model(damaged_images, training=True)
+
+            real_patch_output = dpatch_model(real_images, training=True)
+            fake_patch_output = dpatch_model(generated_images, training=True)
+
+            real_global_output = dglobal_model(real_images, training=True)
+            fake_global_output = dglobal_model(generated_images, training=True)
+
+            gen_adv_loss = generator_loss(fake_patch_output) + generator_loss(fake_global_output)
+
+            disc_patch_loss, disc_patch_loss_real, disc_patch_loss_fake = discriminator_loss(real_patch_output, fake_patch_output)
+            disc_global_loss, disc_global_loss_real, disc_global_loss_fake = discriminator_loss(real_global_output, fake_global_output)
+
+            mae_loss = tf.reduce_mean(tf.abs(real_images - generated_images))
+            perceptual = perceptual_loss(real_images, generated_images)
+            gen_total_loss = (args.adversarial_weight * gen_adv_loss) + (args.mae_weight * mae_loss) + (args.perceptual_weight * perceptual)
+
+        generator_gradients = gen_tape.gradient(gen_total_loss, g_model.trainable_variables)
+        discriminator_patch_gradients = disc_patch_tape.gradient(disc_patch_loss, dpatch_model.trainable_variables)
+        discriminator_global_gradients = disc_global_tape.gradient(disc_global_loss, dglobal_model.trainable_variables)
+
+        generator_optimizer.apply_gradients(zip(generator_gradients, g_model.trainable_variables))
+        discriminator_patch_optimizer.apply_gradients(zip(discriminator_patch_gradients, dpatch_model.trainable_variables))
+        discriminator_global_optimizer.apply_gradients(zip(discriminator_global_gradients, dglobal_model.trainable_variables))
+
+        return disc_patch_loss_real, disc_patch_loss_fake, disc_global_loss_real, disc_global_loss_fake, gen_adv_loss, mae_loss, generated_images
+
+    @tf.function
+    def test_step(damaged_images, real_images):
+        generated_images = g_model(damaged_images, training=False)
+
+        real_patch_output = dpatch_model(real_images, training=False)
+        fake_patch_output = dpatch_model(generated_images, training=False)
+
+        real_global_output = dglobal_model(real_images, training=False)
+        fake_global_output = dglobal_model(generated_images, training=False)
+
+        _, disc_patch_loss_real, disc_patch_loss_fake = discriminator_loss(real_patch_output, fake_patch_output)
+        _, disc_global_loss_real, disc_global_loss_fake = discriminator_loss(real_global_output, fake_global_output)
+
+        gen_adv_loss = generator_loss(fake_patch_output) + generator_loss(fake_global_output)
+        mae_loss = tf.reduce_mean(tf.abs(real_images - generated_images))
+
+        return disc_patch_loss_real, disc_patch_loss_fake, disc_global_loss_real, disc_global_loss_fake, gen_adv_loss, mae_loss, generated_images
+
+        return disc_patch_loss, disc_global_loss, gen_total_loss, mae_loss
+
+    @tf.function
+    def test_step(damaged_images, real_images):
+        generated_images = g_model(damaged_images, training=False)
+
+        real_patch_output = dpatch_model(real_images, training=False)
+        fake_patch_output = dpatch_model(generated_images, training=False)
+
+        real_global_output = dglobal_model(real_images, training=False)
+        fake_global_output = dglobal_model(generated_images, training=False)
+
+        disc_patch_loss = discriminator_loss(real_patch_output, fake_patch_output)
+        disc_global_loss = discriminator_loss(real_global_output, fake_global_output)
+
+        gen_loss = generator_loss(fake_patch_output) + generator_loss(fake_global_output)
+        mae_loss = tf.reduce_mean(tf.abs(real_images - generated_images))
+        perceptual = perceptual_loss(real_images, generated_images)
+        gen_total_loss = (args.adversarial_weight * gen_loss) + (args.mae_weight * mae_loss) + (args.perceptual_weight * perceptual)
+
+        return disc_patch_loss, disc_global_loss, gen_total_loss, mae_loss, generated_images
 
     with open(loss_path, 'w') as fp:
         for i in range(start_epoch, n_epochs):
@@ -548,41 +632,32 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
 
             psnr = []
             ssim = []
+            lpips = []
             psnr_test = []
             ssim_test = []
+            lpips_test = []
 
             print('>Epoch: %d of %d' % (i + 1, n_epochs))
 
             for batch in range(bat_per_epoch):
                 # Generate real images and select damaged images
                 X_real, damaged_images = generate_real_samples(orig_dir, masked_dir, dataset_list, n_batch)
+                d_loss_real, d_loss_fake, d_loss_real2, d_loss_fake2, g_loss_bce, g_loss_mae, X_fake = train_step(damaged_images, X_real)
 
-                # Generate fake images
-                X_fake = g_model.predict(damaged_images)
-
-                # update discriminator for real samples
-                d_loss_real = dpatch_model.train_on_batch(X_real, y_real1)
-                d_loss_real2 = dglobal_model.train_on_batch(X_real, y_real2)
-                dlossreal.append(d_loss_real[0])
-                dlossreal2.append(d_loss_real2[0])
-
-                # update discriminator for generated samples
-                d_loss_fake = dpatch_model.train_on_batch(X_fake, y_fake1)
-                d_loss_fake2 = dglobal_model.train_on_batch(X_fake, y_fake2)
-                dlossfake.append(d_loss_fake[0])
-                dlossfake2.append(d_loss_fake2[0])
-
-                # Update Generator weights
-                gloss_all, g_loss_BCE, g_loss_BCE2, g_loss_mse = gan_model.train_on_batch(damaged_images, [y_real1, y_real2, X_real])
-                glossbce.append(g_loss_BCE)
-                glossbce2.append(g_loss_BCE2)
-                glossmse.append(g_loss_mse)
+                dlossreal.append(d_loss_real)
+                dlossfake.append(d_loss_fake)
+                dlossreal2.append(d_loss_real2)
+                dlossfake2.append(d_loss_fake2)
+                glossbce.append(g_loss_bce)
+                glossmse.append(g_loss_mae)
 
                 # Print PSNR and SSIM for training images
                 psnr_train = calculate_psnr(X_real, X_fake)
                 ssim_train = calculate_ssim(X_real, X_fake)
+                lpips_train = calculate_lpips(X_real, X_fake, loss_fn_vgg)
                 psnr.append(psnr_train)
                 ssim.append(ssim_train)
+                lpips.append(lpips_train)
 
             # record history
             dlossreal_epoch.append(np.mean(dlossreal))
@@ -591,26 +666,25 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
             dlossfake2_epoch.append(np.mean(dlossfake2))
 
             glossbce_epoch.append(np.mean(glossbce))
-            glossbce2_epoch.append(np.mean(glossbce2))
             glossmse_epoch.append(np.mean(glossmse))
             
-            psnr_epoch.append(psnr)
-            ssim_epoch.append(ssim)
+            psnr_epoch.append(np.mean(psnr))
+            ssim_epoch.append(np.mean(ssim))
 
             epochs.append(i)
             finish_time = time.time()
-            print('d_real[%.5f] d_fake[%.5f] g_BCE[%.5f] d_real2[%.5f] d_fake2[%.5f] g_BCE2[%.5f] g_mse[%.5f] \n' %
+            print('d_real[%.5f] d_fake[%.5f] g_BCE[%.5f] d_real2[%.5f] d_fake2[%.5f] g_mse[%.5f] \n' %
                   (dlossreal_epoch[-1], dlossfake_epoch[-1], glossbce_epoch[-1], dlossreal2_epoch[-1], dlossfake2_epoch[-1],
-                   glossbce2_epoch[-1], glossmse_epoch[-1]))
+                   glossmse_epoch[-1]))
             
-            print('> PSNR (Train): %.2f dB - SSIM (Train): %.4f \n' % (psnr_epoch[-1], ssim_epoch[-1]))
+            print('> PSNR (Train): %.2f dB - SSIM (Train): %.4f - LPIPS (Train): %.4f \n' % (np.mean(psnr), np.mean(ssim), np.mean(lpips)))
 
-            fp.write('Epoch %d :d_real[%.5f] d_fake[%.5f] g_BCE[%.5f] d_real2[%.5f] d_fake2[%.5f] g_BCE2[%.5f] g_mse[%.5f] \n' %
+            fp.write('Epoch %d :d_real[%.5f] d_fake[%.5f] g_BCE[%.5f] d_real2[%.5f] d_fake2[%.5f] g_mse[%.5f] \n' %
                   (i+1, dlossreal_epoch[-1], dlossfake_epoch[-1], glossbce_epoch[-1], dlossreal2_epoch[-1], dlossfake2_epoch[-1],
-                   glossbce2_epoch[-1], glossmse_epoch[-1]))
+                   glossmse_epoch[-1]))
             
-            fp.write('PSNR[%.2f] SSIM[%.4f] \n' % 
-                    (i+1, psnr_epoch[-1], ssim_epoch[-1]))
+            fp.write('Epoch %d : PSNR[%.2f] SSIM[%.4f] LPIPS[%.4f] \n' %
+                    (i+1, np.mean(psnr), np.mean(ssim), np.mean(lpips)))
             
             print('Time for epoch: %.0f sec' % (finish_time - start_time))
             saveGenModel(g_model, i+1)
@@ -622,44 +696,29 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
                 plot_mse_loss(glossmse_epoch)
                 plot_psnr(psnr_epoch)
                 plot_ssim(ssim_epoch)
-                saveModels(dpatch_model, dglobal_model, gan_model)
+                saveModels(dpatch_model, dglobal_model, g_model, i + 1)
 
                 for k in range(bat_per_epoch_test):
                     # Evaluate on test set
                     X_real_test, damaged_images_test = generate_real_samples(orig_dir_test, masked_dir_test, dataset_test_list,
                                                                              n_batch_test)
+                    d_loss_real_test, d_loss_fake_test, d_loss_real2_test, d_loss_fake2_test, g_loss_bce_test, g_loss_mae_test, X_fake_test = test_step(damaged_images_test, X_real_test)
 
-                    # prepare fake examples
-                    X_fake_test = g_model.predict(damaged_images_test)
-
-                    # Update discriminator for real samples
-                    d_loss_real_test, d_acc_real_test = dpatch_model.evaluate(X_real_test, y_real1, verbose=0)
-                    d_loss_real2_test, d_acc_real2_test = dglobal_model.evaluate(X_real_test, y_real2, verbose=0)
                     dlossreal_test.append(d_loss_real_test)
-                    dlossreal2_test.append(d_loss_real2_test)
-                    daccreal_test.append(d_acc_real_test)
-                    daccreal2_test.append(d_acc_real2_test)
-
-                    # Update discriminator for generated samples
-                    d_loss_fake_test, d_acc_fake_test = dpatch_model.evaluate(X_fake_test, y_fake1, verbose=0)
-                    d_loss_fake2_test, d_acc_fake2_test = dglobal_model.evaluate(X_fake_test, y_fake2, verbose=0)
                     dlossfake_test.append(d_loss_fake_test)
+                    dlossreal2_test.append(d_loss_real2_test)
                     dlossfake2_test.append(d_loss_fake2_test)
-                    daccfake_test.append(d_acc_fake_test)
-                    daccfake2_test.append(d_acc_fake2_test)
-
-                    # Update Generator weights
-                    gloss_all_test, g_loss_BCE_test, g_loss_BCE2_test, g_loss_mse_test = gan_model.train_on_batch(damaged_images_test,
-                                                                                              [y_real1, y_real2, X_real_test])
-                    glossbce_test.append(g_loss_BCE_test)
-                    glossbce2_test.append(g_loss_BCE2_test)
-                    glossmse_test.append(g_loss_mse_test)
+                    glossbce_test.append(g_loss_bce_test)
+                    glossmse_test.append(g_loss_mae_test)
 
                     # Calculate PSNR and SSIM
-                    psnr = calculate_psnr(X_real_test, X_fake_test)
-                    ssim = calculate_ssim(X_real_test, X_fake_test)
-                    psnr_test.append(psnr)
-                    ssim_test.append(ssim)
+                    psnr_test_val = calculate_psnr(X_real_test, X_fake_test)
+                    ssim_test_val = calculate_ssim(X_real_test, X_fake_test)
+                    lpips_test_val = calculate_lpips(X_real_test, X_fake_test, loss_fn_vgg)
+                    psnr_test.append(psnr_test_val)
+                    ssim_test.append(ssim_test_val)
+                    lpips_test.append(lpips_test_val)
+
 
                 # Record history
                 dlossreal_epoch_test.append(np.mean(dlossreal_test))
@@ -668,11 +727,10 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
                 dlossfake2_epoch_test.append(np.mean(dlossfake2_test))
 
                 glossbce_epoch_test.append(np.mean(glossbce_test))
-                glossbce2_epoch_test.append(np.mean(glossbce2_test))
                 glossmse_epoch_test.append(np.mean(glossmse_test))
 
-                psnr_epoch_test.append(psnr_test)
-                ssim_epoch_test.append(ssim_test)
+                psnr_epoch_test.append(np.mean(psnr_test))
+                ssim_epoch_test.append(np.mean(ssim_test))
 
                 print('> PatchGAN Discrim. Accuracy real: %.0f%%, fake: %.0f%% - Loss real: %.3f, fake: %.3f' % (
                     np.mean(daccreal_test) * 100, np.mean(daccfake_test) * 100, np.mean(dlossreal_test), np.mean(dlossfake_test)))
@@ -680,15 +738,15 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
                 print('> Global Discrim. Accuracy real: %.0f%%, fake: %.0f%% - Loss real: %.3f, fake: %.3f' % (
                     np.mean(daccreal2_test) * 100, np.mean(daccfake2_test) * 100, np.mean(dlossreal2_test), np.mean(dlossfake2_test)))
 
-                print('> PSNR (Test): %.2f dB - SSIM (Test): %.4f' % (
-                    np.mean(psnr_epoch_test) * 100, np.mean(ssim_epoch_test) * 100))
+                print('> PSNR (Test): %.2f dB - SSIM (Test): %.4f - LPIPS (Test): %.4f' % (
+                    np.mean(psnr_test), np.mean(ssim_test), np.mean(lpips_test)))
 
                 fp.write('> PatchGAN Discrim. Accuracy real: %.0f%%, fake: %.0f%% - Loss real: %.3f, fake: %.3f \n' % (
                     np.mean(daccreal_test) * 100, np.mean(daccfake_test) * 100, np.mean(dlossreal_test), np.mean(dlossfake_test)))
                 fp.write('> Global Discrim. Accuracy real: %.0f%%, fake: %.0f%% - Loss real: %.3f, fake: %.3f \n' % (
                     np.mean(daccreal2_test) * 100, np.mean(daccfake2_test) * 100, np.mean(dlossreal2_test), np.mean(dlossfake2_test)))
-                fp.write('> PSNR (Test): %.2f dB - SSIM (Test): %.4f \n' % (
-                    np.mean(psnr_epoch_test) * 100, np.mean(ssim_epoch_test) * 100))
+                fp.write('> Epoch %d : PSNR (Test): %.2f dB - SSIM (Test): %.4f - LPIPS (Test): %.4f \n' % (
+                    i+1, np.mean(psnr_test), np.mean(ssim_test), np.mean(lpips_test)))
 
 
                 # Plot the progress
@@ -707,7 +765,7 @@ def train(dpatch_model, dglobal_model, g_model, gan_model,
 def logLoss(loss_txt):
     now = datetime.datetime.now().strftime('%d_%m_%y')
     filename = "loss_" + str(now) + ".txt"
-    loss_path = '/mnt/c/Users/chris/2023-mcm-master/src/data/logs_v2/' + filename
+    loss_path = os.path.join(args.log_dir, filename)
     with open(loss_path, 'w') as fp:
         for row in loss_txt:
             # write each item on a new line
@@ -727,39 +785,24 @@ dglobal_model = define_discriminator(in_shape=(256, 256, 3))
 #dglobal_model = tf.keras.models.load_model('/mnt/c/Users/chris/2023-mcm-master/src/data/models/d_global.h5')
 
 opt = tf.keras.optimizers.Adam(learning_rate=1e-4, beta_1=0.5)
-dpatch_model.compile(loss='binary_crossentropy', optimizer=opt, metrics=['acc'])
-dglobal_model.compile(loss='binary_crossentropy', optimizer=opt, metrics=['acc'])
-
-gan_model = define_gan(g_model, dpatch_model, dglobal_model, in_shape=(256, 256, 3))
-#gan_model = tf.keras.models.load_model('/mnt/c/Users/chris/2023-mcm-master/src/data/models/gan.h5')
+dpatch_model.compile(loss='binary_crossentropy', optimizer=opt, metrics=['accuracy'])
+dglobal_model.compile(loss='binary_crossentropy', optimizer=opt, metrics=['accuracy'])
 
 print('\nModels created!')
 
-# Create directories needed
-
-if not os.path.exists('/mnt/c/Users/chris/2023-mcm-master/src/data/images_v2'):
-    print('Creating Images directory...')
-    os.mkdir('/mnt/c/Users/chris/2023-mcm-master/src/data/images_v2')
-
-if not os.path.exists('/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2'):
-    print('Creating Graphs directory...')
-    os.mkdir('/mnt/c/Users/chris/2023-mcm-master/src/data/graphs_v2')
-
-if not os.path.exists('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2'):
-    print('Creating Models directory...')
-    os.mkdir('/mnt/c/Users/chris/2023-mcm-master/src/data/models_v2')
-
-if not os.path.exists('/mnt/c/Users/chris/2023-mcm-master/src/data/logs_v2'):
-    print('Creating Logs directory...')
-    os.mkdir('/mnt/c/Users/chris/2023-mcm-master/src/data/logs_v2')
+# Create directories if they don't exist
+for directory in [args.image_dir, args.graph_dir, args.model_dir, args.log_dir]:
+    if not os.path.exists(directory):
+        print(f'Creating {directory} directory...')
+        os.makedirs(directory)
 
 ################################################################################
 print('Starting Training...')
-loss = train(dpatch_model, dglobal_model, g_model, gan_model,
+loss = train(dpatch_model, dglobal_model, g_model,
              image_names_train, image_names_test,
              data_dir, masked_dir,
              data_dir_test, masked_dir_test,
-             n_epochs=250, n_batch=32, n_batch_test=32
+             n_epochs=args.epochs, n_batch=args.batch_size, n_batch_test=args.batch_size_test
              )
 
 logLoss(loss)
